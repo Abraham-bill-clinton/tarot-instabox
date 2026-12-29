@@ -1,0 +1,11 @@
+name = "tarot-instabox-proxy"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+UPSTREAM_URL = "https://3000-agrmdp776jekg4udnfs6nu3kxu.instabox.tech"
+
+# After adding your domain to Cloudflare, uncomment and replace with your domain:
+# routes = [
+#   { pattern = "tarot.yourdomain.com/*", zone_name = "yourdomain.com" }
+# ]

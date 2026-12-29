@@ -1,0 +1,93 @@
+name: Deploy to InstaBox
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: instabox-deploy
+  cancel-in-progress: true
+
+jobs:
+  ci-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE: work-machine
+      APP_DIR: apps/tarot
+      APP_PORT: "3000"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build check (fail fast before touching server)
+        run: npm run build
+
+      - name: Validate InstaBox API key secret
+        run: |
+          if [ -z "${INSTABOX_API_KEY:-}" ]; then
+            echo "::error::Missing INSTABOX_API_KEY repository secret. Run: npx instabox@latest keys create --name github-actions"
+            exit 1
+          fi
+
+      - name: Deploy to InstaBox work-machine
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          BRANCH: main
+        run: |
+          npx --yes instabox@latest exec "$INSTABOX_MACHINE" -- env \
+            REPO_URL="$REPO_URL" \
+            BRANCH="$BRANCH" \
+            APP_DIR="$APP_DIR" \
+            APP_PORT="$APP_PORT" \
+            bash -lc '
+              set -euo pipefail
+              TARGET="$HOME/$APP_DIR"
+              mkdir -p "$(dirname "$TARGET")"
+
+              if [ ! -d "$TARGET/.git" ]; then
+                echo "==> Cloning $REPO_URL into $TARGET"
+                git clone --branch "$BRANCH" "$REPO_URL" "$TARGET"
+              else
+                echo "==> Updating $TARGET to latest $BRANCH"
+                cd "$TARGET"
+                git remote set-url origin "$REPO_URL"
+                git fetch origin "$BRANCH"
+                git reset --hard "origin/$BRANCH"
+              fi
+
+              cd "$TARGET"
+              chmod +x deploy/deploy.sh
+              ./deploy/deploy.sh
+            '
+
+      - name: Ensure port 3000 is published
+        run: |
+          if npx --yes instabox@latest port list "$INSTABOX_MACHINE" | grep -qE "(^|[[:space:]])${APP_PORT}([[:space:]]|$)"; then
+            echo "==> Port ${APP_PORT} is already published"
+          else
+            echo "==> Publishing port ${APP_PORT}"
+            npx --yes instabox@latest port publish "$INSTABOX_MACHINE" "$APP_PORT" --name "tarot"
+          fi
+
+      - name: Smoke test published HTTPS URL
+        run: |
+          URL="$(npx --yes instabox@latest port list "$INSTABOX_MACHINE" --json \
+            | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const list = Array.isArray(d) ? d : (d.ports || []); const p = list.find(x => Number(x.port) === Number(process.env.APP_PORT)); console.log(p?.url || '');")"
+          echo "Published URL: $URL"
+          if [ -z "$URL" ]; then
+            echo "::error::Could not determine published URL for port ${APP_PORT}"
+            exit 1
+          fi
+          curl -sfI "$URL" | head -n 5
